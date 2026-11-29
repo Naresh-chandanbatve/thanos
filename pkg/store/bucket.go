@@ -1242,10 +1242,6 @@ func (b *blockSeriesClient) ExpandPostings(
 			b.lazyPostings.postings = b.lazyPostings.postings[:b.seriesLimit]
 		}
 
-		// Apply series limiter eargerly if lazy postings not enabled.
-		if err := seriesLimiter.Reserve(uint64(len(b.lazyPostings.postings))); err != nil {
-			return httpgrpc.Errorf(int(codes.ResourceExhausted), "exceeded series limit: %s", err)
-		}
 	}
 
 	if b.batchSize > len(b.lazyPostings.postings) {
@@ -1318,6 +1314,9 @@ func (b *blockSeriesClient) nextBatch(tenant string) error {
 	}
 
 	seriesMatched := 0
+
+	matchedSeries := make([]labels.Labels, 0)
+
 	b.entries = b.entries[:0]
 OUTER:
 	for i := range postingsBatch {
@@ -1373,6 +1372,7 @@ OUTER:
 			b.hasMorePostings = false
 			break
 		}
+		matchedSeries = append(matchedSeries, completeLabelset)
 		s := seriesEntry{lset: completeLabelset}
 		if b.skipChunks {
 			b.entries = append(b.entries, s)
@@ -1402,11 +1402,8 @@ OUTER:
 		b.entries = append(b.entries, s)
 	}
 
-	if lazyExpandedPosting {
-		// Apply series limit before fetching chunks, for actual series matched.
-		if err := b.seriesLimiter.Reserve(uint64(seriesMatched)); err != nil {
-			return httpgrpc.Errorf(int(codes.ResourceExhausted), "exceeded series limit: %s", err)
-		}
+	if err := reserveUniqueSeries(b.seriesLimiter, matchedSeries...); err != nil {
+		return httpgrpc.Errorf(int(codes.ResourceExhausted), "exceeded series limit: %s", err)
 	}
 
 	if !b.skipChunks {

@@ -3753,7 +3753,7 @@ func TestBucketStoreDedupOnBlockSeriesSet(t *testing.T) {
 		metaFetcher,
 		"",
 		NewChunksLimiterFactory(10e6),
-		NewSeriesLimiterFactory(10e6),
+		NewSeriesLimiterFactory(2),
 		NewBytesLimiterFactory(10e6),
 		NewGapBasedPartitioner(PartitionerMaxGapSize),
 		20,

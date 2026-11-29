@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"go.uber.org/atomic"
 
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/thanos-io/thanos/pkg/extkingpin"
 	"github.com/thanos-io/thanos/pkg/store/storepb"
 )
@@ -28,6 +29,11 @@ type SeriesLimiter interface {
 	// Returns an error if the limit has been exceeded. This function must be
 	// goroutine safe.
 	Reserve(num uint64) error
+}
+
+// UniqueSeriesLimiter tracks unique series by their label fingerprints.
+type UniqueSeriesLimiter interface {
+	ReserveSeries(series ...labels.Labels) error
 }
 
 type BytesLimiter interface {
@@ -51,6 +57,9 @@ type BytesLimiterFactory func(failedCounter prometheus.Counter) BytesLimiter
 type Limiter struct {
 	limit    uint64
 	reserved atomic.Uint64
+
+	uniqueSeriesMtx sync.Mutex
+	uniqueSeries    map[uint64]struct{}
 
 	// Counter metric which we will increase if limit is exceeded.
 	failedCounter prometheus.Counter
@@ -81,6 +90,41 @@ func (l *Limiter) ReserveWithType(num uint64, _ StoreDataType) error {
 		return errors.Errorf("limit %v violated (got %v)", l.limit, reserved)
 	}
 	return nil
+}
+
+// ReserveSeries reserves only series that have not already been seen.
+func (l *Limiter) ReserveSeries(series ...labels.Labels) error {
+	if l == nil || l.limit == 0 {
+		return nil
+	}
+
+	l.uniqueSeriesMtx.Lock()
+	defer l.uniqueSeriesMtx.Unlock()
+
+	if l.uniqueSeries == nil {
+		l.uniqueSeries = make(map[uint64]struct{})
+	}
+
+	for _, s := range series {
+		l.uniqueSeries[s.Hash()] = struct{}{}
+	}
+
+	if uint64(len(l.uniqueSeries)) > l.limit {
+		l.failedOnce.Do(l.failedCounter.Inc)
+		return errors.Errorf("limit %v violated (got %v)", l.limit, len(l.uniqueSeries))
+	}
+
+	return nil
+}
+
+func reserveUniqueSeries(limiter SeriesLimiter, series ...labels.Labels) error {
+	if uniqueLimiter, ok := limiter.(UniqueSeriesLimiter); ok {
+		return uniqueLimiter.ReserveSeries(series...)
+	}
+
+	// Preserve the existing behavior for custom limiters that do not
+	// implement UniqueSeriesLimiter.
+	return limiter.Reserve(uint64(len(series)))
 }
 
 // NewChunksLimiterFactory makes a new ChunksLimiterFactory with a static limit.
